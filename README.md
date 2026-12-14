@@ -2,9 +2,9 @@
 
 Public Coming Soon landing page for https://causivyn.com, served via GitHub Pages.
 
-Scope: landing page only. This repository must not contain the SFI application,
-investigation cases, research, internal documentation, or proprietary methodology.
-That work stays in the private development repository.
+Scope: this repository contains the public landing page only. Application code,
+investigation cases, research, internal documentation and proprietary methodology
+are kept elsewhere and must not be added here.
 
 Files:
 - `index.html` — approved v1 Coming Soon page (single self-contained file, no scripts, no external resources)
