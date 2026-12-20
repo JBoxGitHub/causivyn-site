@@ -1,0 +1,62 @@
+name: Site check
+# Enforces the rules in README.md: landing page only, a single self-contained index.html
+# (no scripts, no external resources), CNAME = causivyn.com.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Validate landing page
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          from html.parser import HTMLParser
+          errors = []
+          allowed = {"index.html", "CNAME", ".nojekyll", "README.md", "SECURITY.md", "CONTRIBUTING.md"}
+          for root, dirs, files in os.walk("."):
+              dirs[:] = [d for d in dirs if d not in (".git", ".github")]
+              for f in files:
+                  path = os.path.relpath(os.path.join(root, f), ".")
+                  if path not in allowed:
+                      errors.append(f"file outside the landing-page scope: {path}")
+          cname = open("CNAME").read().strip()
+          if cname != "causivyn.com":
+              errors.append(f"CNAME must be causivyn.com, found {cname!r}")
+          html = open("index.html", encoding="utf-8").read()
+          class Check(HTMLParser):
+              def __init__(self):
+                  super().__init__(); self.tags = []
+              def handle_starttag(self, tag, attrs):
+                  self.tags.append(tag)
+                  if tag in ("script", "iframe", "object", "embed"):
+                      errors.append(f"<{tag}> is not allowed")
+                  for k, v in attrs:
+                      v = v or ""
+                      if k.startswith("on"):
+                          errors.append(f"inline event handler {k}= on <{tag}>")
+                      if k in ("src", "srcset", "data", "poster") and re.match(r"\s*(https?:)?//", v):
+                          errors.append(f"external resource {k}={v!r} on <{tag}>")
+                      if tag == "link" and k == "href" and re.match(r"\s*(https?:)?//", v):
+                          errors.append(f"external stylesheet or resource link {v!r}")
+                      if k == "href" and v.strip().lower().startswith("javascript:"):
+                          errors.append("javascript: link")
+          c = Check(); c.feed(html); c.close()
+          if "html" not in c.tags or "title" not in c.tags:
+              errors.append("index.html is missing <html> or <title>")
+          if re.search(r"url\(\s*['\"]?\s*(https?:)?//", html) or re.search(r"@import", html):
+              errors.append("external resource in CSS (url(...) or @import)")
+          for e in errors:
+              print(f"::error::{e}")
+          print("site check:", "FAIL" if errors else "PASS", f"({len(errors)} problem(s))")
+          sys.exit(1 if errors else 0)
+          PY
