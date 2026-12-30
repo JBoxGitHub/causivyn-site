@@ -1,6 +1,6 @@
 name: Site check
 # Enforces the rules in README.md: landing page only, a single self-contained index.html
-# (no scripts, no forms, no external resources), CNAME = causivyn.com.
+# (no scripts, no forms, no trackers, no external resources), CNAME = causivyn.com.
 on:
   push:
     branches: [main]
@@ -21,49 +21,45 @@ jobs:
           python3 - <<'PY'
           import re, subprocess, sys
           from html.parser import HTMLParser
-          # Catches mistakes. It is not a defense against someone hiding things on purpose.
+          # The page may use only the tags, attributes and CSS listed here. That keeps out scripts, forms,
+          # trackers and anything loaded from elsewhere. If the page needs something new, add it on purpose.
+          # This catches mistakes. It is not a defense against someone hiding things on purpose.
+          FILES = """index.html CNAME .nojekyll README.md .github/SECURITY.md .github/CONTRIBUTING.md
+            .github/PULL_REQUEST_TEMPLATE.md .github/workflows/site-check.yml .github/workflows/codeql.yml""".split()
+          TAGS = """a article body br circle defs div ellipse fegaussianblur femerge femergenode filter footer
+            g h1 h2 h3 head header html lineargradient main meta p path radialgradient section small span
+            stop style svg title""".split()
+          ATTRS = """aria-hidden aria-label aria-labelledby charset class content cx cy d fill filter
+            gradientunits height href id in lang name offset opacity property r result role rx ry
+            stddeviation stop-color stroke stroke-dasharray stroke-linecap stroke-linejoin stroke-opacity
+            stroke-width viewbox width x x1 x2 xmlns y y1 y2""".split()
+          CSS = "@media clamp( linear-gradient( minmax( radial-gradient( rect( repeat( rgba( var(".split()
           errors = []
-          allowed = {"index.html", "CNAME", ".nojekyll", "README.md",
-                     ".github/SECURITY.md", ".github/CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md",
-                     ".github/workflows/site-check.yml", ".github/workflows/codeql.yml"}
           for path in subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0"):
-              if path and path not in allowed:
+              if path and path not in FILES:
                   errors.append(f"file outside the landing-page scope: {path}")
           cname = open("CNAME").read()
           if cname not in ("causivyn.com", "causivyn.com\n"):
               errors.append(f"CNAME must be causivyn.com, found {cname!r}")
-          def embedded(v):  # a reference inside the page itself
-              return v.startswith("#") or v.lower().startswith("data:")
           class Check(HTMLParser):
-              def __init__(self):
-                  super().__init__(); self.tags = []
-              def css(self, text):
-                  for v in re.findall(r"url\(\s*['\"]?\s*([^'\")]*)", text, re.I):
-                      if not embedded(v):
-                          errors.append(f"CSS url({v}) is not inside the page")
+              tags = set()
               def handle_starttag(self, tag, attrs):
-                  self.tags.append(tag)
-                  if tag in ("script", "iframe", "object", "embed", "form", "base"):
-                      errors.append(f"<{tag}> is not allowed")
+                  self.tags.add(tag)
+                  if tag not in TAGS:
+                      errors.append(f"<{tag}> is not on the list")
                   for k, v in attrs:
-                      # Browsers drop tabs and line breaks inside a URL, so drop them here too.
-                      v = re.sub(r"[\t\r\n]", "", v or "").strip("\x00\x0b\x0c\x1b ")
-                      if k.startswith("on"):
-                          errors.append(f"inline event handler {k}= on <{tag}>")
-                      elif k == "srcset":
-                          errors.append(f"srcset= on <{tag}> is not allowed")
-                      elif k == "href" and tag == "a":
-                          if not re.match(r"(https?:|mailto:|#)", v, re.I):
-                              errors.append(f"link must start with https:, http:, mailto: or #, found {v!r}")
-                      elif k in ("src", "href", "xlink:href", "poster", "background") and not embedded(v):
-                          errors.append(f"{k}={v!r} on <{tag}> is not inside the page")
-                      elif k not in ("content", "alt", "title", "aria-label"):
-                          self.css(v)
+                      v = v or ""
+                      if k not in ATTRS:
+                          errors.append(f"{k}= on <{tag}> is not on the list")
+                      elif k == "href" and not (tag == "a" and re.match(r"(https?:|mailto:|#)", v, re.I)):
+                          errors.append(f"href={v!r} on <{tag}>: only links to https:, http:, mailto: or # are allowed")
+                      elif k in ("fill", "filter", "stroke") and not re.fullmatch(r"#?[\w-]+|url\(#[\w-]+\)", v):
+                          errors.append(f"{k}={v!r} on <{tag}> must be a color or url(#id)")
               def handle_data(self, data):
-                  if self.cdata_elem == "style":  # real CSS, not visible text
-                      self.css(data)
-                      if "@import" in data.lower():
-                          errors.append("@import is not allowed in CSS")
+                  if self.cdata_elem == "style":  # CSS comments count too
+                      for name in re.findall(r"@[\w-]+|[\w-]+\(|\\", data):
+                          if name.lower() not in CSS:
+                              errors.append(f"{name} in CSS is not on the list")
           c = Check(); c.feed(open("index.html", encoding="utf-8").read()); c.close()
           if "title" not in c.tags:
               errors.append("index.html is missing <title>")
