@@ -1,6 +1,6 @@
 name: Site check
 # Enforces the rules in README.md: landing page only, a single self-contained index.html
-# (no scripts, no external resources), CNAME = causivyn.com.
+# (no scripts, no forms, no external resources), CNAME = causivyn.com.
 on:
   push:
     branches: [main]
@@ -19,42 +19,54 @@ jobs:
       - name: Validate landing page
         run: |
           python3 - <<'PY'
-          import os, re, sys
+          import re, subprocess, sys
           from html.parser import HTMLParser
+          # Catches mistakes. It is not a defense against someone hiding things on purpose.
           errors = []
-          allowed = {"index.html", "CNAME", ".nojekyll", "README.md", "SECURITY.md", "CONTRIBUTING.md"}
-          for root, dirs, files in os.walk("."):
-              dirs[:] = [d for d in dirs if d not in (".git", ".github")]
-              for f in files:
-                  path = os.path.relpath(os.path.join(root, f), ".")
-                  if path not in allowed:
-                      errors.append(f"file outside the landing-page scope: {path}")
-          cname = open("CNAME").read().strip()
-          if cname != "causivyn.com":
+          allowed = {"index.html", "CNAME", ".nojekyll", "README.md",
+                     ".github/SECURITY.md", ".github/CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md",
+                     ".github/workflows/site-check.yml", ".github/workflows/codeql.yml"}
+          for path in subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0"):
+              if path and path not in allowed:
+                  errors.append(f"file outside the landing-page scope: {path}")
+          cname = open("CNAME").read()
+          if cname not in ("causivyn.com", "causivyn.com\n"):
               errors.append(f"CNAME must be causivyn.com, found {cname!r}")
-          html = open("index.html", encoding="utf-8").read()
+          def embedded(v):  # a reference inside the page itself
+              return v.startswith("#") or v.lower().startswith("data:")
           class Check(HTMLParser):
               def __init__(self):
                   super().__init__(); self.tags = []
+              def css(self, text):
+                  for v in re.findall(r"url\(\s*['\"]?\s*([^'\")]*)", text, re.I):
+                      if not embedded(v):
+                          errors.append(f"CSS url({v}) is not inside the page")
               def handle_starttag(self, tag, attrs):
                   self.tags.append(tag)
-                  if tag in ("script", "iframe", "object", "embed"):
+                  if tag in ("script", "iframe", "object", "embed", "form", "base"):
                       errors.append(f"<{tag}> is not allowed")
                   for k, v in attrs:
-                      v = v or ""
+                      # Browsers drop tabs and line breaks inside a URL, so drop them here too.
+                      v = re.sub(r"[\t\r\n]", "", v or "").strip("\x00\x0b\x0c\x1b ")
                       if k.startswith("on"):
                           errors.append(f"inline event handler {k}= on <{tag}>")
-                      if k in ("src", "srcset", "data", "poster") and re.match(r"\s*(https?:)?//", v):
-                          errors.append(f"external resource {k}={v!r} on <{tag}>")
-                      if tag == "link" and k == "href" and re.match(r"\s*(https?:)?//", v):
-                          errors.append(f"external stylesheet or resource link {v!r}")
-                      if k == "href" and v.strip().lower().startswith("javascript:"):
-                          errors.append("javascript: link")
-          c = Check(); c.feed(html); c.close()
-          if "html" not in c.tags or "title" not in c.tags:
-              errors.append("index.html is missing <html> or <title>")
-          if re.search(r"url\(\s*['\"]?\s*(https?:)?//", html) or re.search(r"@import", html):
-              errors.append("external resource in CSS (url(...) or @import)")
+                      elif k == "srcset":
+                          errors.append(f"srcset= on <{tag}> is not allowed")
+                      elif k == "href" and tag == "a":
+                          if not re.match(r"(https?:|mailto:|#)", v, re.I):
+                              errors.append(f"link must start with https:, http:, mailto: or #, found {v!r}")
+                      elif k in ("src", "href", "xlink:href", "poster", "background") and not embedded(v):
+                          errors.append(f"{k}={v!r} on <{tag}> is not inside the page")
+                      elif k not in ("content", "alt", "title", "aria-label"):
+                          self.css(v)
+              def handle_data(self, data):
+                  if self.cdata_elem == "style":  # real CSS, not visible text
+                      self.css(data)
+                      if "@import" in data.lower():
+                          errors.append("@import is not allowed in CSS")
+          c = Check(); c.feed(open("index.html", encoding="utf-8").read()); c.close()
+          if "title" not in c.tags:
+              errors.append("index.html is missing <title>")
           for e in errors:
               print(f"::error::{e}")
           print("site check:", "FAIL" if errors else "PASS", f"({len(errors)} problem(s))")

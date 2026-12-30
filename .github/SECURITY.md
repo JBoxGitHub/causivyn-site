@@ -8,7 +8,7 @@ one static HTML file with no scripts, no forms and no external resources.
 If you find a security problem with the page or this repository (for
 example, a leaked secret or a way to alter what causivyn.com serves),
 email ccbxllc@gmail.com. Please don't open a public issue for it.
-Include where the problem is and how to see it. You'll get a reply
-acknowledging the report.
+Include where the problem is and how to see it, but no passwords, keys
+or personal information.
 
 There is no bug bounty.
