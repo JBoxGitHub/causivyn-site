@@ -1,0 +1,70 @@
+name: Site check
+# Enforces the rules in README.md: landing page only, a single self-contained index.html
+# (no scripts, no forms, no trackers, no external resources), CNAME = causivyn.com.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Validate landing page
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, sys
+          from html.parser import HTMLParser
+          # The page may use only the tags, attributes and CSS listed here. That keeps out scripts, forms,
+          # trackers and anything loaded from elsewhere. If the page needs something new, add it on purpose.
+          # This catches mistakes. It is not a defense against someone hiding things on purpose.
+          FILES = """index.html CNAME .nojekyll README.md .github/SECURITY.md .github/CONTRIBUTING.md
+            .github/PULL_REQUEST_TEMPLATE.md .github/workflows/site-check.yml .github/workflows/codeql.yml""".split()
+          TAGS = """a article body br circle defs div ellipse fegaussianblur femerge femergenode filter footer
+            g h1 h2 h3 head header html lineargradient main meta p path radialgradient section small span
+            stop style svg title""".split()
+          ATTRS = """aria-hidden aria-label aria-labelledby charset class content cx cy d fill filter
+            gradientunits height href id in lang name offset opacity property r result role rx ry
+            stddeviation stop-color stroke stroke-dasharray stroke-linecap stroke-linejoin stroke-opacity
+            stroke-width viewbox width x x1 x2 xmlns y y1 y2""".split()
+          CSS = "@media clamp( linear-gradient( minmax( radial-gradient( rect( repeat( rgba( var(".split()
+          errors = []
+          for path in subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0"):
+              if path and path not in FILES:
+                  errors.append(f"file outside the landing-page scope: {path}")
+          cname = open("CNAME").read()
+          if cname not in ("causivyn.com", "causivyn.com\n"):
+              errors.append(f"CNAME must be causivyn.com, found {cname!r}")
+          class Check(HTMLParser):
+              tags = set()
+              def handle_starttag(self, tag, attrs):
+                  self.tags.add(tag)
+                  if tag not in TAGS:
+                      errors.append(f"<{tag}> is not on the list")
+                  for k, v in attrs:
+                      v = v or ""
+                      if k not in ATTRS:
+                          errors.append(f"{k}= on <{tag}> is not on the list")
+                      elif k == "href" and not (tag == "a" and re.match(r"(https?:|mailto:|#)", v, re.I)):
+                          errors.append(f"href={v!r} on <{tag}>: only links to https:, http:, mailto: or # are allowed")
+                      elif k in ("fill", "filter", "stroke") and not re.fullmatch(r"#?[\w-]+|url\(#[\w-]+\)", v):
+                          errors.append(f"{k}={v!r} on <{tag}> must be a color or url(#id)")
+              def handle_data(self, data):
+                  if self.cdata_elem == "style":  # CSS comments count too
+                      for name in re.findall(r"@[\w-]+|[\w-]+\(|\\", data):
+                          if name.lower() not in CSS:
+                              errors.append(f"{name} in CSS is not on the list")
+          c = Check(); c.feed(open("index.html", encoding="utf-8").read()); c.close()
+          if "title" not in c.tags:
+              errors.append("index.html is missing <title>")
+          for e in errors:
+              print(f"::error::{e}")
+          print("site check:", "FAIL" if errors else "PASS", f"({len(errors)} problem(s))")
+          sys.exit(1 if errors else 0)
+          PY
